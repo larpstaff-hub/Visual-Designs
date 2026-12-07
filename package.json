@@ -6,6 +6,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.js"
+    "dev": "node --env-file-if-exists=dev-.env server.js",
+    "start": "node --env-file-if-exists=prod-.env server.js",
+    "prod": "node --env-file-if-exists=prod-.env server.js"
   }
 }
