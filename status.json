@@ -1,0 +1,13 @@
+{
+  "name": "Logan",
+  "description": "Here to help keep the roleplay moving.",
+  "prefix": "/",
+  "avatar": "public/Loganrp.png",
+  "online": true,
+  "services": {
+    "bot": true,
+    "discord": true,
+    "commands": true,
+    "roleplay": false
+  }
+}
