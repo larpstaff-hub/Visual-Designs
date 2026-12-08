@@ -231,7 +231,14 @@ async function readProviderJson(response, message) {
   } catch {
     throw new Error(message);
   }
-  if (!response.ok) throw new Error(message);
+  if (!response.ok) {
+    const error = value && typeof value.error === "string" ? value.error : "";
+    const description = value && typeof value.error_description === "string"
+      ? value.error_description
+      : "";
+    const details = [error, description].filter(Boolean).join(": ");
+    throw new Error(details ? `${message} (${details})` : message);
+  }
   return value;
 }
 
