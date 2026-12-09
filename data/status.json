@@ -3,11 +3,11 @@
   "description": "Here to help keep the roleplay moving.",
   "prefix": "/",
   "avatar": "public/Loganrp.png",
-  "online": false,
+  "online": true,
   "services": {
-    "bot": false,
+    "bot": true,
     "discord": true,
-    "commands": false,
+    "commands": true,
     "roleplay": false
   }
 }
