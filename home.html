@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f7">
+  <meta name="description" content="Sign in to view the Logan Roleplay website.">
+  <title>Sign in — Logan Roleplay</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #202b3c;
+      background: #f5f6f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      display: grid;
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      padding: 24px;
+      place-items: center;
+      background:
+        radial-gradient(ellipse at 50% 0, rgba(62, 82, 109, .1), transparent 48%),
+        #f5f6f7;
+    }
+    .card {
+      width: min(100%, 440px);
+      padding: 42px;
+      border: 1px solid #e1e5ea;
+      border-radius: 12px;
+      background: #fff;
+      box-shadow: 0 16px 48px rgba(32, 43, 60, .08);
+      text-align: center;
+    }
+    .brand-mark {
+      display: grid;
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 19px;
+      place-items: center;
+      border-radius: 13px;
+      background: #3e526d;
+      overflow: hidden;
+    }
+    .brand-mark img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .eyebrow {
+      margin: 0 0 9px;
+      color: #3e526d;
+      font-family: "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: .25px;
+    }
+    h1 {
+      margin: 0;
+      color: #202b3c;
+      font-size: clamp(25px, 6vw, 31px);
+      font-weight: 650;
+      letter-spacing: -.7px;
+    }
+    .description {
+      margin: 13px 0 26px;
+      color: #657184;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .sign-in {
+      display: inline-flex;
+      width: 100%;
+      min-height: 46px;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 12px 18px;
+      border-radius: 7px;
+      background: #3e526d;
+      color: #fff;
+      font-size: 14px;
+      font-weight: 650;
+      text-decoration: none;
+      transition: background .15s ease, transform .15s ease;
+    }
+    .sign-in:hover { background: #30445e; transform: translateY(-1px); }
+    .sign-in:focus-visible { outline: 3px solid #aebbd0; outline-offset: 3px; }
+    .note {
+      margin: 17px 0 0;
+      color: #8993a0;
+      font-size: 11px;
+      line-height: 1.5;
+    }
+    @media (max-width: 480px) {
+      .card { padding: 32px 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand-mark"><img src="/public/Loganrp.png" alt="Logan Roleplay logo"></div>
+    <p class="eyebrow">Logan Roleplay</p>
+    <h1>Welcome</h1>
+    <p class="description">Sign in with Discord to continue to the website and view the status dashboard.</p>
+    <a class="sign-in" href="/auth/discord">
+      <span>Sign in with Discord</span>
+      <span aria-hidden="true">&rarr;</span>
+    </a>
+    <p class="note">Your Discord account is used to securely verify your sign-in.</p>
+  </main>
+</body>
+</html>

@@ -17,22 +17,30 @@ const staffRoleIds = new Set(
     .map((id) => id.trim())
     .filter(Boolean)
 );
+const adminRoleIds = new Set(
+  (process.env.DISCORD_ADMIN_ROLE_IDS || "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+);
 
 const oauthConfigured = Boolean(clientId && clientSecret && redirectUri && guildId && staffRoleIds.size > 0);
 if (!/^\d{17,20}$/.test(guildId)) {
   if (guildId) throw new Error("DISCORD_GUILD_ID must be a Discord server ID.");
 }
-if ([...staffRoleIds].some((id) => !/^\d{17,20}$/.test(id))) {
-  throw new Error("DISCORD_STAFF_ROLE_IDS must contain comma-separated Discord role IDs.");
+if ([...staffRoleIds, ...adminRoleIds].some((id) => !/^\d{17,20}$/.test(id))) {
+  throw new Error("Discord staff and admin role settings must contain comma-separated role IDs.");
 }
 
 const callback = new URL(redirectUri);
 const siteOrigin = callback.origin;
 const secureCookie = production ? "; Secure" : "";
+const homePath = path.join(__dirname, "home.html");
 const indexPath = path.join(__dirname, "index.html");
 const dataDirectory = path.join(__dirname, "data");
 const statusPath = path.join(dataDirectory, "status.json");
 const incidentsPath = path.join(dataDirectory, "incidents.json");
+const bansPath = path.join(dataDirectory, "bans.json");
 const publicDirectory = path.join(__dirname, "public");
 const serviceIds = ["bot", "discord", "commands", "roleplay"];
 const defaultStatus = {
@@ -52,6 +60,8 @@ let status = { ...defaultStatus };
 let statusWriteQueue = Promise.resolve();
 let incidents = [];
 let incidentsWriteQueue = Promise.resolve();
+let bans = [];
+let bansWriteQueue = Promise.resolve();
 
 const oauthAttempts = new Map();
 const sessions = new Map();
@@ -140,6 +150,14 @@ function requireStaff(request) {
   return session;
 }
 
+function requireAdmin(request) {
+  const session = getSession(request);
+  if (!session || !session.isAdmin) {
+    throw fail(403, "Admin access is required to manage website bans.");
+  }
+  return session;
+}
+
 function requireSameOrigin(request) {
   const origin = request.headers.origin;
   if (origin !== siteOrigin) throw fail(403, "Request origin was not accepted.");
@@ -213,6 +231,13 @@ async function writeIncidents(nextIncidents) {
   await rename(temporaryPath, incidentsPath);
 }
 
+async function writeBans(nextBans) {
+  await mkdir(dataDirectory, { recursive: true });
+  const temporaryPath = path.join(dataDirectory, `bans.${randomToken(8)}.tmp`);
+  await writeFile(temporaryPath, JSON.stringify(nextBans, null, 2), { encoding: "utf8", mode: 0o600 });
+  await rename(temporaryPath, bansPath);
+}
+
 function validateIncident(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw fail(400, "Incident details are invalid.");
@@ -222,6 +247,50 @@ function validateIncident(input) {
   if (!title || title.length > 100) throw fail(400, "Incident title must be 1–100 characters.");
   if (details.length > 500) throw fail(400, "Incident details must be 500 characters or fewer.");
   return { title, details };
+}
+
+function validateBan(input, moderator) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw fail(400, "Ban details are invalid.");
+  }
+  const userId = typeof input.userId === "string" ? input.userId.trim() : "";
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+  const duration = input.duration;
+  if (!/^\d{17,20}$/.test(userId)) throw fail(400, "Enter a valid Discord user ID.");
+  if (userId === moderator.user.id) throw fail(400, "You cannot ban your own account.");
+  if (reason.length > 300) throw fail(400, "Ban reason must be 300 characters or fewer.");
+  if (!["1d", "7d", "30d", "permanent"].includes(duration)) {
+    throw fail(400, "Choose a valid ban duration.");
+  }
+  const durations = { "1d": 1, "7d": 7, "30d": 30 };
+  const expiresAt = duration === "permanent"
+    ? null
+    : new Date(Date.now() + durations[duration] * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    id: randomToken(12),
+    userId,
+    reason,
+    createdAt: new Date().toISOString(),
+    expiresAt,
+    bannedBy: { id: moderator.user.id, username: moderator.user.globalName }
+  };
+}
+
+function activeBans() {
+  const now = Date.now();
+  return bans.filter((ban) => !ban.expiresAt || Date.parse(ban.expiresAt) > now);
+}
+
+function findActiveBan(userId) {
+  return activeBans().find((ban) => ban.userId === userId);
+}
+
+function sendAuthError(response, statusCode, message) {
+  response.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sign-in required</title><body style="font:16px system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#202b3c"><h1>Website access</h1><p>${message}</p><p><a href="/auth/discord">Try signing in again</a></p></body></html>`);
 }
 
 async function readProviderJson(response, message) {
@@ -250,20 +319,20 @@ async function handleOAuthCallback(request, response, url) {
   if (url.searchParams.has("error")) {
     console.warn(`Discord OAuth authorization returned error: ${url.searchParams.get("error")}`);
     if (state) oauthAttempts.delete(state);
-    response.writeHead(302, {
-      Location: url.searchParams.get("error") === "access_denied"
-        ? "/?auth=cancelled"
-        : "/?auth=provider-error"
-    });
-    response.end();
+    sendAuthError(
+      response,
+      400,
+      url.searchParams.get("error") === "access_denied"
+        ? "Discord sign-in was cancelled."
+        : "Discord could not complete sign-in. Check the server logs for details."
+    );
     return;
   }
   if (!attempt || attempt.expiresAt <= Date.now()
     || !equalTokens(state, cookies[oauthStateCookie])) {
     console.warn("Discord OAuth callback rejected: missing or invalid state cookie.");
     if (state) oauthAttempts.delete(state);
-    response.writeHead(302, { Location: "/?auth=state-error" });
-    response.end();
+    sendAuthError(response, 400, "The sign-in session expired or its security check failed. Please try again.");
     return;
   }
   oauthAttempts.delete(state);
@@ -297,6 +366,15 @@ async function handleOAuthCallback(request, response, url) {
       throw new Error("Discord returned an invalid account.");
     }
 
+    if (findActiveBan(user.id)) {
+      sendAuthError(
+        response,
+        403,
+        "This Discord account is banned from the website. Contact an administrator if you believe this is an error."
+      );
+      return;
+    }
+
     const memberResponse = await fetch(
       `https://discord.com/api/v10/users/@me/guilds/${guildId}/member`,
       {
@@ -304,36 +382,50 @@ async function handleOAuthCallback(request, response, url) {
         signal: AbortSignal.timeout(10_000)
       }
     );
-    if (memberResponse.status === 404) {
-      throw new Error("The signed-in Discord account is not a member of DISCORD_GUILD_ID.");
-    }
-    const member = await readProviderJson(
-      memberResponse,
-      "Could not read Discord server roles. Sign in again and approve guilds.members.read."
-    );
+    const member = memberResponse.status === 404
+      ? { roles: [] }
+      : await readProviderJson(
+        memberResponse,
+        "Could not read Discord server roles. Sign in again and approve guilds.members.read."
+      );
     if (!Array.isArray(member.roles) || member.roles.some((roleId) => typeof roleId !== "string")) {
       throw new Error("Discord returned invalid server role information.");
     }
 
     const sessionId = randomToken();
-    const isStaff = member.roles.some((roleId) => staffRoleIds.has(roleId));
+    const isAdmin = member.roles.some((roleId) => adminRoleIds.has(roleId));
+    const isStaff = isAdmin || member.roles.some((roleId) => staffRoleIds.has(roleId));
     sessions.set(sessionId, {
       user: { id: user.id, username: user.username, globalName: user.global_name || user.username },
       isStaff,
+      isAdmin,
       expiresAt: Date.now() + sessionLifetimeMs
     });
     setCookie(response, sessionCookie, sessionId, sessionLifetimeMs / 1000);
-    response.writeHead(302, { Location: isStaff ? "/" : "/?auth=denied" });
+    response.writeHead(302, { Location: "/" });
     response.end();
   } catch (error) {
     console.error("Discord OAuth callback failed:", error.message);
-    response.writeHead(302, { Location: "/?auth=error" });
-    response.end();
+    sendAuthError(response, 500, "Discord sign-in failed. Check the server logs and try again.");
   }
 }
 
 async function handle(request, response) {
   const url = new URL(request.url, siteOrigin);
+  const isAuthRoute = url.pathname === "/auth/discord"
+    || url.pathname === "/auth/discord/callback"
+    || url.pathname === "/auth/logout";
+  const isLandingPage = request.method === "GET" && url.pathname === "/";
+  const isPublicBrandAsset = request.method === "GET" && url.pathname === "/public/Loganrp.png";
+  if (!isAuthRoute && !isLandingPage && !isPublicBrandAsset && !getSession(request)) {
+    if (request.method === "GET") {
+      response.writeHead(302, { Location: "/auth/discord", "Cache-Control": "no-store" });
+      response.end();
+    } else {
+      sendJson(response, 401, { error: "Sign in with Discord to continue." });
+    }
+    return;
+  }
 
   if (request.method === "GET" && url.pathname === "/auth/discord") {
     if (!oauthConfigured) {
@@ -395,8 +487,55 @@ async function handle(request, response) {
     sendJson(response, 200, {
       signedIn: Boolean(session),
       isStaff: Boolean(session && session.isStaff),
+      isAdmin: Boolean(session && session.isAdmin),
       user: session?.user || null
     });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/moderation/bans") {
+    requireAdmin(request);
+    sendJson(response, 200, { bans: activeBans() });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/moderation/bans") {
+    requireSameOrigin(request);
+    const moderator = requireAdmin(request);
+    const input = await readJson(request);
+    const operation = bansWriteQueue.then(async () => {
+      const ban = validateBan(input, moderator);
+      const currentBans = activeBans();
+      if (currentBans.some((existing) => existing.userId === ban.userId)) {
+        throw fail(409, "That Discord account is already banned.");
+      }
+      const nextBans = [ban, ...currentBans];
+      await writeBans(nextBans);
+      bans = nextBans;
+      for (const [sessionId, session] of sessions) {
+        if (session.user.id === ban.userId) sessions.delete(sessionId);
+      }
+      return nextBans;
+    });
+    bansWriteQueue = operation.catch(() => {});
+    sendJson(response, 201, { bans: await operation });
+    return;
+  }
+
+  if (request.method === "DELETE" && url.pathname.startsWith("/api/moderation/bans/")) {
+    requireSameOrigin(request);
+    requireAdmin(request);
+    const id = url.pathname.slice("/api/moderation/bans/".length);
+    const operation = bansWriteQueue.then(async () => {
+      const currentBans = activeBans();
+      const nextBans = currentBans.filter((ban) => ban.id !== id);
+      if (nextBans.length === currentBans.length) throw fail(404, "Active ban not found.");
+      await writeBans(nextBans);
+      bans = nextBans;
+      return nextBans;
+    });
+    bansWriteQueue = operation.catch(() => {});
+    sendJson(response, 200, { bans: await operation });
     return;
   }
 
@@ -462,7 +601,8 @@ async function handle(request, response) {
   }
 
   if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
-    const html = await readFile(indexPath);
+    const pagePath = url.pathname === "/" && !getSession(request) ? homePath : indexPath;
+    const html = await readFile(pagePath);
     response.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store"
@@ -529,6 +669,30 @@ async function initializeStatus() {
     if (error.code !== "ENOENT") throw error;
     await writeIncidents([]);
   }
+  try {
+    const saved = JSON.parse(await readFile(bansPath, "utf8"));
+    if (!Array.isArray(saved)) throw new Error("Website ban data must be an array.");
+    bans = saved.map((ban) => {
+      if (!ban || typeof ban !== "object"
+        || typeof ban.id !== "string"
+        || typeof ban.userId !== "string"
+        || !/^\d{17,20}$/.test(ban.userId)
+        || typeof ban.reason !== "string"
+        || typeof ban.createdAt !== "string"
+        || Number.isNaN(Date.parse(ban.createdAt))
+        || (ban.expiresAt !== null
+          && (typeof ban.expiresAt !== "string" || Number.isNaN(Date.parse(ban.expiresAt))))
+        || !ban.bannedBy
+        || typeof ban.bannedBy.id !== "string"
+        || typeof ban.bannedBy.username !== "string") {
+        throw new Error("Website ban data contains an invalid entry.");
+      }
+      return ban;
+    }).filter((ban) => !ban.expiresAt || Date.parse(ban.expiresAt) > Date.now());
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    bans = [];
+  }
 }
 
 function addSecurityHeaders(response) {
@@ -549,6 +713,9 @@ async function main() {
     );
   } else if (production && callback.protocol !== "https:") {
     console.warn("DISCORD_REDIRECT_URI must use HTTPS in production.");
+  }
+  if (adminRoleIds.size === 0) {
+    console.warn("Discord moderation is disabled. Set DISCORD_ADMIN_ROLE_IDS to one or more admin role IDs.");
   }
   if (oauthConfigured) console.log(`Discord OAuth redirect URI: ${redirectUri}`);
   const server = createServer((request, response) => {

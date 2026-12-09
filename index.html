@@ -466,6 +466,14 @@
     .incident-row p { margin: 5px 0 0; color: #697587; font-size: 11px; line-height: 1.5; }
     .incident-row time { display: block; margin-top: 6px; color: #8a94a2; font-size: 10px; }
     .incident-delete { align-self: start; min-height: 28px; padding: 5px 8px; color: #9c4141; }
+    .moderation-form { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(150px, 1fr) minmax(140px, .7fr) auto; align-items: end; gap: 12px; padding: 15px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
+    .moderation-form .field { margin: 0; }
+    .moderation-form .button { min-height: 37px; }
+    .moderation-list { margin-top: 10px; }
+    @media (max-width: 650px) {
+      .moderation-form { grid-template-columns: 1fr; }
+      .moderation-form .button { justify-self: start; }
+    }
     .service-list, .history-card { overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
     .service-row {
       display: flex; align-items: center; justify-content: space-between; gap: 14px;
@@ -522,7 +530,7 @@
           <div class="site-brand-copy"><strong id="botName">Logan</strong><small>Roleplay bot status</small></div>
         </div>
         <div class="site-actions">
-          <span class="preview-label" id="staffLabel">Staff access required</span>
+          <span class="preview-label" id="staffLabel">Sign in to view this website</span>
           <button class="button" id="staffLogin" type="button">Sign in with Discord</button>
           <button class="button" id="toggleStatus" type="button" hidden><span>Set offline</span></button>
           <button class="button primary" id="editButton" type="button" hidden>Edit details</button>
@@ -585,6 +593,34 @@
         <div class="history-card" id="incidentHistory"><p>No incidents have been reported.</p></div>
       </section>
 
+      <section class="status-section" id="moderationPanel" aria-labelledby="moderationTitle" hidden>
+        <div class="section-heading">
+          <h2 id="moderationTitle">Website moderation</h2>
+          <span>Admin tools</span>
+        </div>
+        <form class="moderation-form" id="banForm">
+          <div class="field">
+            <label for="banUserId">Discord user ID</label>
+            <input id="banUserId" name="userId" inputmode="numeric" pattern="[0-9]{17,20}" maxlength="20" required>
+          </div>
+          <div class="field">
+            <label for="banReason">Reason (optional)</label>
+            <input id="banReason" name="reason" maxlength="300">
+          </div>
+          <div class="field">
+            <label for="banDuration">Duration</label>
+            <select id="banDuration" name="duration">
+              <option value="1d">1 day</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+              <option value="permanent">Permanent</option>
+            </select>
+          </div>
+          <button class="button danger" type="submit">Ban account</button>
+        </form>
+        <div class="history-card moderation-list" id="banList"><p>No active website bans.</p></div>
+      </section>
+
     </main>
   </div>
 
@@ -620,8 +656,9 @@
       const $ = (id) => document.getElementById(id);
       const serviceIds = ["bot", "discord", "commands", "roleplay"];
       let state = null;
-      let staffSession = { signedIn: false, isStaff: false, user: null };
+      let staffSession = { signedIn: false, isStaff: false, isAdmin: false, user: null };
       let incidents = [];
+      let bans = [];
 
       function render() {
         if (!state) return;
@@ -701,12 +738,11 @@
         document.querySelectorAll(".service-toggle").forEach((button) => {
           button.hidden = !staffSession.isStaff;
         });
+        $("moderationPanel").hidden = !staffSession.isAdmin;
         $("staffLogin").textContent = staffSession.signedIn ? "Sign out" : "Sign in with Discord";
-        $("staffLabel").textContent = staffSession.isStaff
+        $("staffLabel").textContent = staffSession.signedIn
           ? `Signed in as ${staffSession.user.globalName}`
-          : staffSession.signedIn
-            ? "Not authorized: this account does not have the configured staff role in the configured Discord server."
-            : "Staff access required";
+          : "Sign in to view this website";
       }
 
       async function save(nextState) {
@@ -742,6 +778,66 @@
           showToast("Incident removed.");
         } catch (error) {
           showToast(error.message || "Could not remove incident.");
+        }
+      }
+
+      function renderBans() {
+        const list = $("banList");
+        list.replaceChildren();
+        if (!bans.length) {
+          list.innerHTML = "<p>No active website bans.</p>";
+          return;
+        }
+        bans.forEach((ban) => {
+          const row = document.createElement("div");
+          row.className = "incident-row";
+          const copy = document.createElement("div");
+          const user = document.createElement("strong");
+          user.textContent = `Discord user ${ban.userId}`;
+          copy.appendChild(user);
+          if (ban.reason) {
+            const reason = document.createElement("p");
+            reason.textContent = ban.reason;
+            copy.appendChild(reason);
+          }
+          const time = document.createElement("time");
+          time.dateTime = ban.createdAt;
+          time.textContent = ban.expiresAt
+            ? `Expires ${new Date(ban.expiresAt).toLocaleString()}`
+            : "Permanent ban";
+          copy.appendChild(time);
+          row.appendChild(copy);
+          const unban = document.createElement("button");
+          unban.type = "button";
+          unban.className = "button incident-delete";
+          unban.textContent = "Unban";
+          unban.addEventListener("click", () => removeBan(ban.id));
+          row.appendChild(unban);
+          list.appendChild(row);
+        });
+      }
+
+      async function loadBans() {
+        const response = await fetch("/api/moderation/bans", { credentials: "same-origin" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not load website bans.");
+        bans = result.bans;
+        renderBans();
+      }
+
+      async function removeBan(id) {
+        try {
+          const response = await fetch(`/api/moderation/bans/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            credentials: "same-origin"
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "Could not remove ban.");
+          bans = result.bans;
+          renderBans();
+          showToast("Website ban removed.");
+        } catch (error) {
+          showToast(error.message || "Could not remove ban.");
         }
       }
 
@@ -784,24 +880,17 @@
           state = await statusResponse.json();
           staffSession = await sessionResponse.json();
           incidents = (await incidentsResponse.json()).incidents;
+          if (staffSession.isAdmin) {
+            try {
+              await loadBans();
+            } catch (error) {
+              $("banList").textContent = error.message || "Could not load website bans.";
+              showToast(error.message || "Could not load website bans.");
+            }
+          }
           render();
           renderIncidents();
           updateStaffControls();
-          const authResult = new URLSearchParams(location.search).get("auth");
-          if (authResult) {
-            history.replaceState(null, "", "/");
-            if (authResult === "error") {
-              showToast("Discord sign-in failed during callback. Check the server terminal for details and verify the registered Redirects URI.");
-            }
-            if (authResult === "provider-error") {
-              showToast("Discord rejected sign-in. Check the server terminal and confirm the registered Redirects URI exactly matches its printed callback URL.");
-            }
-            if (authResult === "state-error") {
-              showToast("Sign-in state cookie was missing. Use the same browser and the configured site address throughout sign-in.");
-            }
-            if (authResult === "cancelled") showToast("Discord sign-in was cancelled.");
-            if (authResult === "denied") showToast("Signed in, but this Discord account does not have the configured staff role.");
-          }
         } catch (error) {
           console.error("Could not load status page:", error);
           $("staffLabel").textContent = "Status server unavailable";
@@ -820,12 +909,7 @@
             credentials: "same-origin"
           });
           if (!response.ok) throw new Error("Could not sign out.");
-          staffSession = { signedIn: false, isStaff: false, user: null };
-          updateStaffControls();
-          renderIncidents();
-          closeModal();
-          closeIncidentModal();
-          showToast("Signed out.");
+          location.assign("/");
         } catch (error) {
           console.error("Could not sign out:", error);
           showToast(error.message);
@@ -863,6 +947,31 @@
           showToast("Incident logged.");
         } catch (error) {
           showToast(error.message || "Could not log incident.");
+        }
+      });
+      $("banForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!staffSession.isAdmin) return;
+        const data = new FormData(event.currentTarget);
+        try {
+          const response = await fetch("/api/moderation/bans", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              userId: data.get("userId").trim(),
+              reason: data.get("reason").trim(),
+              duration: data.get("duration")
+            })
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "Could not ban account.");
+          bans = result.bans;
+          renderBans();
+          event.currentTarget.reset();
+          showToast("Website ban added.");
+        } catch (error) {
+          showToast(error.message || "Could not ban account.");
         }
       });
       $("closeModal").addEventListener("click", closeModal);
